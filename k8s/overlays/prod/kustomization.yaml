@@ -7,7 +7,7 @@ resources:
 images:
   - name: ghcr.io/hyun424/dev-reels
     # .github/workflows/release.yml이 배포할 때마다 커밋 번호로 바꾼다. 되돌릴 때는 이전 번호를 적는다.
-    newTag: prod
+    newTag: b2b60cf57f9baab80a50b49ce7e4eec87fc9889a
 patches:
   # 커밋 번호 태그는 내용이 바뀌지 않으므로, GHCR이 멈춰도 이미 받은 이미지로 다시 켤 수 있게 한다.
   - target:
