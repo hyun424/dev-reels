@@ -58,6 +58,12 @@ export function hasTechSignal(title: string, text: string): boolean {
   return TAG_RULES.some((r) => r.tag !== "트렌드" && r.pattern.test(combined));
 }
 
+/** Feeds sometimes carry unreadable dates. One bad date must not fail the whole source. */
+export function toIsoDate(raw: string | null | undefined): string | null {
+  const ms = raw ? Date.parse(raw) : NaN;
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}
+
 export function stripHtml(input: string): string {
   return input
     .replace(/<script[\s\S]*?<\/script>/gi, " ")

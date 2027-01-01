@@ -63,6 +63,10 @@ export async function DELETE(
   }
 
   const db = getDb();
+  db.prepare(
+    `INSERT OR IGNORE INTO deleted_default_sources (topic_slug, url)
+     SELECT topic_slug, url FROM sources WHERE id = ?`
+  ).run(sourceId);
   db.prepare(`DELETE FROM sources WHERE id = ?`).run(sourceId);
   return NextResponse.json({ ok: true });
 }

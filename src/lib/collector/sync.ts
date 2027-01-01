@@ -1,5 +1,5 @@
 import { getDb, mapSourceRow, mapSyncRunRow } from "../db";
-import { logger } from "../logger";
+import { log, logger } from "../logger";
 import type { SourceKind, SourceRecord, SyncRunRecord } from "../types";
 import { collectHackerNewsSource } from "./hackernews";
 import { enrichItemWithLlm, isLlmConfigured } from "./llm";
@@ -80,6 +80,12 @@ export async function runSync(options: {
 
   const run = await promise;
   return { started: true, alreadyRunning: false, run };
+}
+
+/** A few dead feeds are normal; half or more failing usually means we are blocked or offline. */
+export function syncLogLevel(failed: number, total: number): "info" | "warn" | "error" {
+  if (total > 0 && failed === total) return "error";
+  return failed > 0 && failed * 2 >= total ? "warn" : "info";
 }
 
 async function executeSyncInternal(options: {
@@ -327,17 +333,27 @@ async function executeSyncInternal(options: {
       }
     }
 
+    const level = syncLogLevel(failedSources, sources.length);
     db.prepare(
       `UPDATE sync_runs
-       SET status = 'success',
+       SET status = ?,
            finished_at = datetime('now'),
            items_added = ?,
            items_enriched = ?,
-           details = ?
+           details = ?,
+           error_message = ?
        WHERE id = ?`
-    ).run(totalAdded, totalEnriched, JSON.stringify(details.slice(0, 30)), runId);
+    ).run(
+      level === "error" ? "error" : "success",
+      totalAdded,
+      totalEnriched,
+      JSON.stringify(details.slice(0, 30)),
+      level === "error" ? "모든 소스 수집 실패" : null,
+      runId
+    );
 
-    logger.info("sync.complete", `수집 완료 (+${totalAdded}건, AI 요약 ${totalEnriched}건)`, {
+    const failedNote = failedSources > 0 ? `, 소스 ${sources.length}개 중 ${failedSources}개 실패` : "";
+    log(level, "sync.complete", `수집 완료 (+${totalAdded}건, AI 요약 ${totalEnriched}건${failedNote})`, {
       runId,
       trigger: options.trigger,
       topicSlug: options.topicSlug ?? "all",
