@@ -30,6 +30,38 @@ function pruneStore(now: number, maxWindowMs: number) {
   }
 }
 
+const ADMIN_FAIL_WINDOW_MS = 5 * 60_000;
+const ADMIN_FAIL_LIMIT_PER_IP = 10;
+// The client IP comes from a header that can be forged when the app is not behind Cloudflare,
+// so total failures are capped as well. Signed-in admins use a cookie and are not affected.
+const ADMIN_FAIL_LIMIT_TOTAL = 50;
+
+function adminFailKeys(req: NextRequest): Array<[string, number]> {
+  return [
+    [`admin_fail:${getClientIp(req)}`, ADMIN_FAIL_LIMIT_PER_IP],
+    ["admin_fail_total", ADMIN_FAIL_LIMIT_TOTAL],
+  ];
+}
+
+export function isAdminGuessBlocked(req: NextRequest): boolean {
+  const now = Date.now();
+  const store = getStore();
+  return adminFailKeys(req).some(([key, limit]) => {
+    const recent = store.get(key)?.timestamps.filter((t) => now - t < ADMIN_FAIL_WINDOW_MS);
+    return (recent?.length ?? 0) >= limit;
+  });
+}
+
+export function recordAdminGuessFailure(req: NextRequest): void {
+  const now = Date.now();
+  pruneStore(now, ADMIN_FAIL_WINDOW_MS);
+  const store = getStore();
+  for (const [key] of adminFailKeys(req)) {
+    const recent = (store.get(key)?.timestamps ?? []).filter((t) => now - t < ADMIN_FAIL_WINDOW_MS);
+    store.set(key, { timestamps: [...recent, now] });
+  }
+}
+
 export function checkRateLimit(
   req: NextRequest,
   bucket: string,

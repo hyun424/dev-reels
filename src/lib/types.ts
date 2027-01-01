@@ -47,6 +47,10 @@ export interface SourceRecord {
   createdAt: string;
 }
 
+/** Feed request limits shared by the browser and the API, so the browser never sends a list the API rejects. */
+export const MAX_EXCLUDE_IDS = 5000;
+export const MAX_SEEN_IDS = 1000;
+
 export interface FeedItem {
   id: number;
   topicSlug: string;

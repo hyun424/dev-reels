@@ -13,7 +13,7 @@
 - **가볍게 소비 + 원문 딥다이브**: 좌우 슬라이드 카드뉴스로 15초 만에 훑고, 관심 가는 글은 `원문 자세히 보기 ↗`로 인앱 브라우저에서 바로 확인 후 복귀
 - **2단계 새로고침**: 당겨서 즉시 피드 리필(0.3초) + 마지막 수집 후 1시간 경과 시 백그라운드 자동 재수집 + 설정에서 수동 `지금 수집`
 - **API 키 없이도 바로 동작**: YouTube 공식 채널 RSS + 테크 블로그 RSS + HN 공식 API + 고전 CS 24종 내장. 추후 `.env.local`에 `GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`나 무료 `YOUTUBE_API_KEY`를 추가하면 AI 한국어 요약·퀴즈 및 유튜브 길이/키워드 필터링이 자동 활성화됩니다.
-- **공개 도메인용 간편 보호**: `APP_PIN` 설정 시 최초 1회 PIN 입력으로 180일 쿠키 인증 (`/manifest.json`, `/icon*`, `/sw.js`, `/api/health`는 PWA 설치를 위해 자동 예외 처리)
+- **관리 기능 보호**: 피드는 주소를 아는 누구나 볼 수 있습니다. 소스 관리, 수집, 로그, AI 요약은 `ADMIN_SECRET`으로 로그인해야 쓸 수 있고 로그인은 30일 유지됩니다. 피드까지 비공개로 두려면 Tailscale 같은 사설망 안에서만 여세요.
 - **구조화 로깅 (Grafana Alloy / Loki 대응)**:
   - `stdout/stderr` JSON(NDJSON) 구조화 로그 출력 (`LOG_FORMAT=json | pretty`, `LOG_LEVEL=debug|info|warn|error`)
   - 선택형 로컬 파일 로테이션 (`LOG_FILE=./data/logs/dev-reels.log`, 5 MB × 3 파일 자동 로테이션)
@@ -24,7 +24,7 @@
 
 ```bash
 cp .env.example .env.local
-# (선택) .env.local에 APP_PIN, GEMINI_API_KEY, YOUTUBE_API_KEY 등을 입력
+# (선택) .env.local에 ADMIN_SECRET, GEMINI_API_KEY, YOUTUBE_API_KEY 등을 입력
 
 npm run dev
 # 또는 프로덕션 실행
@@ -42,6 +42,16 @@ docker run -d --name dev-reels \
   --restart unless-stopped \
   dev-reels
 ```
+
+## 배포
+
+`dev`에서 작업하고 `prod`로 합치면 자동으로 배포됩니다.
+
+1. PR마다 타입 검사, lint, 테스트, 이미지 실행 확인을 합니다.
+2. `prod`에 합치면 이미지를 `ghcr.io/hyun424/dev-reels:<커밋 번호>`로 올리고 `k8s/overlays/prod`에 그 번호를 적습니다.
+3. 운영 서버의 Argo CD가 바뀐 번호를 보고 새 버전으로 교체합니다. 교체하는 동안 몇 초 끊깁니다.
+
+되돌리려면 `chore(deploy)` 커밋을 `git revert`하고 push합니다.
 
 ## 단축키 (PC 브라우저)
 - `↑` / `↓` (또는 `k` / `j`): 이전/다음 릴스

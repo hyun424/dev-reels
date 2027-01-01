@@ -5,6 +5,7 @@ import {
   computeTier,
   hasTechSignal,
   isNoiseTitle,
+  toIsoDate,
 } from "./heuristics";
 import type { CollectedItemDraft } from "./rss";
 import type { SourceRecord } from "../types";
@@ -549,7 +550,7 @@ export async function collectYoutubeRssSource(
       (knownDurationSec !== null ? knownDurationSec <= 95 : false) ||
       (shortsCheckMap.get(e.videoId) ?? /#shorts?\b/i.test(e.title));
 
-    const normalizedPub = e.publishedAt ? new Date(e.publishedAt).toISOString() : null;
+    const normalizedPub = toIsoDate(e.publishedAt);
     const { tags, relevanceScore } = classifyTagsAndScore(
       e.title,
       e.description,
@@ -648,7 +649,7 @@ export async function collectYoutubeKeywordSource(
     const meta = detailsMap.get(c.videoId);
     if (meta && !meta.embeddable) continue;
     const isShort = meta?.durationSec ? meta.durationSec <= 95 : true;
-    const normalizedPub = c.publishedAt ? new Date(c.publishedAt).toISOString() : null;
+    const normalizedPub = toIsoDate(c.publishedAt);
     const { tags, relevanceScore } = classifyTagsAndScore(
       c.title,
       c.description,

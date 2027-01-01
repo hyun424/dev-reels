@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getFeedStats, getItemsByIds, getMixedReelsFeed } from "@/lib/feed";
 import { withApiLogging } from "@/lib/logger";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { MAX_EXCLUDE_IDS, MAX_SEEN_IDS } from "@/lib/types";
 
 const FeedQuerySchema = z.object({
   topic: z.string().trim().min(1).max(40).default("dev"),
@@ -10,8 +11,8 @@ const FeedQuerySchema = z.object({
   kind: z.enum(["all", "youtube", "blog", "cs_classic"]).default("all"),
   csLevel: z.enum(["all", "basic", "practical"]).default("all"),
   limit: z.number().int().min(1).max(30).default(15),
-  excludeIds: z.array(z.number().int().positive()).max(500).default([]),
-  seenIds: z.array(z.number().int().positive()).max(1000).default([]),
+  excludeIds: z.array(z.number().int().positive()).max(MAX_EXCLUDE_IDS).default([]),
+  seenIds: z.array(z.number().int().positive()).max(MAX_SEEN_IDS).default([]),
   dislikedIds: z.array(z.number().int().positive()).max(500).default([]),
   reminderIds: z.array(z.number().int().positive()).max(30).default([]),
   preferredTags: z.array(z.string().trim().min(1).max(32)).max(20).default([]),

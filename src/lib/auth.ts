@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
+import { isAdminGuessBlocked, recordAdminGuessFailure } from "./rate-limit";
 
 export const ADMIN_COOKIE_NAME = "dev_reels_admin";
 export const AUTH_COOKIE_NAME = ADMIN_COOKIE_NAME;
@@ -12,14 +13,6 @@ function getAdminSecret(): string {
 
 export function isAdminConfigured(): boolean {
   return getAdminSecret().length >= 4;
-}
-
-/**
- * Optional site-wide private lock (only if SITE_PRIVATE_PIN is explicitly set).
- * For public open deployment, leave SITE_PRIVATE_PIN unset so everyone can browse freely!
- */
-export function isSitePrivateLockEnabled(): boolean {
-  return Boolean(process.env.SITE_PRIVATE_PIN?.trim());
 }
 
 function getSigningSecret(): string {
@@ -46,10 +39,20 @@ function timingSafeCompare(aStr: string, bStr: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-export function verifyAdminSecretInput(input: string): boolean {
+/**
+ * Checks a typed or header-supplied secret. Every path that accepts the raw secret must go through here,
+ * so repeated wrong guesses are blocked no matter which endpoint or header is used.
+ */
+export function verifyAdminSecret(
+  req: NextRequest,
+  input: string
+): "ok" | "wrong" | "blocked" {
   const expected = getAdminSecret();
-  if (!expected) return false;
-  return timingSafeCompare(input.trim(), expected);
+  if (!expected) return "wrong";
+  if (isAdminGuessBlocked(req)) return "blocked";
+  if (timingSafeCompare(input.trim(), expected)) return "ok";
+  recordAdminGuessFailure(req);
+  return "wrong";
 }
 
 export function verifyAdminToken(token: string | undefined): boolean {
@@ -66,14 +69,10 @@ export function isAdminRequest(req: NextRequest): boolean {
 
   // 2. Programmatic Bearer token or x-admin-key header (for cron / CLI / ops scripts)
   const authHeader = req.headers.get("authorization") || "";
-  if (authHeader.toLowerCase().startsWith("bearer ")) {
-    const token = authHeader.slice(7).trim();
-    if (verifyAdminSecretInput(token)) return true;
-  }
-  const keyHeader = req.headers.get("x-admin-key") || "";
-  if (keyHeader && verifyAdminSecretInput(keyHeader)) return true;
-
-  return false;
+  const headerSecret = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : req.headers.get("x-admin-key") || "";
+  return Boolean(headerSecret) && verifyAdminSecret(req, headerSecret) === "ok";
 }
 
 export async function isServerAdmin(): Promise<boolean> {
