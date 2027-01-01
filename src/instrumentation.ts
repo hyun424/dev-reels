@@ -74,6 +74,16 @@ export async function register() {
       }, 1500);
     }
   } catch (err) {
-    console.error("[DevReels] Instrumentation init error:", err);
+    // Same JSON shape as logger, which may be the very thing that failed to load.
+    console.error(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        level: "error",
+        service: "dev-reels",
+        event: "server.boot_failed",
+        msg: "예약 수집을 시작하지 못함",
+        error: err instanceof Error ? err.message : String(err),
+      })
+    );
   }
 }
