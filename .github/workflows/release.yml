@@ -1,0 +1,104 @@
+name: release
+
+# PR: 검사와 이미지 생성 확인만 한다.
+# prod에 합치면 이미지를 올리고 k8s/overlays/prod에 버전을 적는다. 운영 서버의 Argo CD가 그걸 보고 배포한다.
+on:
+  pull_request:
+  push:
+    branches: [prod]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run lint
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: 이미지 만들기
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 운영과 같은 조건(일반 사용자, 추가 권한 없음)으로 켜서 피드가 나오는지 본다.
+      - name: 실제로 켜지는지 확인
+        run: |
+          docker run -d --name app -p 3000:3000 --user 1000:1000 --cap-drop ALL \
+            --security-opt no-new-privileges --memory 512m "$IMAGE:$GITHUB_SHA"
+          for _ in $(seq 30); do
+            curl -sf http://127.0.0.1:3000/api/health && break
+            sleep 1
+          done
+          curl -sf 'http://127.0.0.1:3000/api/feed?kind=cs_classic' | jq -e '.items | length > 0' \
+            || { docker logs app; exit 1; }
+
+      - name: GHCR 로그인
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 이미지 올리기
+        if: github.event_name == 'push'
+        run: docker push "$IMAGE:$GITHUB_SHA"
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: [check, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: prod
+
+      # GITHUB_TOKEN으로 push한 커밋은 워크플로를 다시 실행하지 않아서 반복되지 않는다.
+      - name: 배포할 버전 적기
+        run: |
+          file=k8s/overlays/prod/kustomization.yaml
+          sed -i -E "s/^( *newTag: ).*/\1$GITHUB_SHA/" "$file"
+          grep -q "newTag: $GITHUB_SHA" "$file"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore(deploy): prod ${GITHUB_SHA::7}" -- "$file"
+          git push origin prod

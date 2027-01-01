@@ -75,6 +75,13 @@ function initSchema(db: DatabaseSync): void {
       UNIQUE(topic_slug, url)
     );
 
+    -- Built-in sources the admin deleted. Seeding skips them so they do not come back on restart.
+    CREATE TABLE IF NOT EXISTS deleted_default_sources (
+      topic_slug TEXT NOT NULL,
+      url TEXT NOT NULL,
+      PRIMARY KEY (topic_slug, url)
+    );
+
     CREATE TABLE IF NOT EXISTS feed_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       topic_slug TEXT NOT NULL,
@@ -173,7 +180,11 @@ function seedDefaults(db: DatabaseSync): void {
     INSERT OR IGNORE INTO sources (topic_slug, kind, name, url, channel_id, language, category_tags)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
+  const isDeleted = db.prepare(
+    `SELECT 1 FROM deleted_default_sources WHERE topic_slug = ? AND url = ?`
+  );
   for (const s of DEFAULT_SOURCES) {
+    if (isDeleted.get(s.topicSlug, s.url)) continue;
     insertSource.run(
       s.topicSlug,
       s.kind,

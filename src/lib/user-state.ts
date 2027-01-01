@@ -1,6 +1,6 @@
 "use client";
 
-import type { FeedItem } from "./types";
+import { MAX_SEEN_IDS, type FeedItem } from "./types";
 
 export type CsLevelFilter = "all" | "basic" | "practical";
 export type PlaybackSpeed = 1 | 1.25 | 1.5 | 2;
@@ -120,10 +120,13 @@ export function saveLocalUserState(state: LocalUserState): void {
   }
 }
 
+/** Most recently viewed first, capped at what the feed API accepts. */
 export function getSeenIdsArray(state: LocalUserState): number[] {
-  return Object.keys(state.seen)
-    .map(Number)
-    .filter((n) => Number.isInteger(n) && n > 0);
+  return Object.entries(state.seen)
+    .sort((a, b) => b[1] - a[1])
+    .map(([id]) => Number(id))
+    .filter((n) => Number.isInteger(n) && n > 0)
+    .slice(0, MAX_SEEN_IDS);
 }
 
 /**
