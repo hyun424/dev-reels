@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dev-reels-config
+data:
+  NODE_ENV: "production"
+  DATABASE_PATH: "/app/data/dev-reels.db"
+  LOG_LEVEL: "info"
+  LOG_FORMAT: "json"
+  # Leave LOG_FILE empty in K8s so Alloy/Loki collects container stdout JSON directly
+  LOG_FILE: ""
+  SYNC_TIMEZONE: "Asia/Seoul"
+  SYNC_CRON_TRENDS: "30 7,12,18 * * *"
+  SYNC_CRON_YOUTUBE: "0 4,17 * * *"
+  SYNC_CRON_BLOGS: "15 4 * * *"
+  LLM_PROVIDER: "gemini"
+  GEMINI_MODEL: "gemini-2.5-flash"
+  YOUTUBE_STRICT_OFFICIAL_API: "1"
