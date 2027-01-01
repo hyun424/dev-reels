@@ -21,6 +21,32 @@ const PUBLIC_SELECT = `
   FROM feed_items fi
 `;
 
+/**
+ * Every enabled item competes for a slot. Long text columns are left out here and loaded only for the
+ * few items that win (see withFullContent), so the query stays cheap without hiding low-ranked items.
+ */
+function loadCandidates(topicSlug: string, kind: string): FeedItem[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT id, topic_slug, source_id, source_name, external_id, kind, tier, title, hook_title, url,
+              is_short, language, tags, relevance_score, published_at, collected_at, ai_enriched
+       FROM feed_items
+       WHERE topic_slug = ? AND disabled = 0 AND (? = 'all' OR kind = ?)`
+    )
+    .all(topicSlug, kind, kind) as Record<string, unknown>[];
+  return rows.map(mapFeedItemRow);
+}
+
+function withFullContent(picked: FeedItem[]): FeedItem[] {
+  const full = new Map(getItemsByIds(picked.map((it) => it.id)).map((it) => [it.id, it]));
+  return picked.flatMap((it) => {
+    const item = full.get(it.id);
+    return item
+      ? [{ ...item, isReminder: it.isReminder, reminderLabel: it.reminderLabel }]
+      : [];
+  });
+}
+
 function scoreItem(item: FeedItem, preferredTags: Set<string>): number {
   let tagBonus = 0;
   if (preferredTags.size > 0 && item.tags.length > 0) {
@@ -105,40 +131,7 @@ export function getMixedReelsFeed(params: {
     return item.tags.includes(wanted);
   };
 
-  // Load candidate pools purely read-only from feed_items
-  let allCandidates: FeedItem[];
-  if (kindFilter === "all") {
-    const fetchKind = (kind: string, max: number) =>
-      (db
-        .prepare(
-          `${PUBLIC_SELECT}
-           WHERE fi.topic_slug = ?
-             AND fi.disabled = 0
-             AND fi.kind = ?
-           ORDER BY fi.relevance_score DESC, fi.published_at DESC
-           LIMIT ?`
-        )
-        .all(params.topicSlug, kind, max) as Record<string, unknown>[])
-        .map(mapFeedItemRow);
-
-    allCandidates = [
-      ...fetchKind("youtube", 1200),
-      ...fetchKind("blog", 500),
-      ...fetchKind("cs_classic", 120),
-    ];
-  } else {
-    const rows = db
-      .prepare(
-        `${PUBLIC_SELECT}
-         WHERE fi.topic_slug = ?
-           AND fi.disabled = 0
-           AND fi.kind = ?
-         ORDER BY fi.relevance_score DESC, fi.published_at DESC
-         LIMIT 1200`
-      )
-      .all(params.topicSlug, kindFilter) as Record<string, unknown>[];
-    allCandidates = rows.map(mapFeedItemRow);
-  }
+  const allCandidates = loadCandidates(params.topicSlug, kindFilter);
 
   const eligible = allCandidates.filter(
     (it) => !dislikedSet.has(it.id) && !excludeSet.has(it.id) && matchesCsLevel(it)
@@ -405,7 +398,7 @@ export function getMixedReelsFeed(params: {
     }
   }
 
-  return { items: result, recycled };
+  return { items: withFullContent(result), recycled };
 }
 
 export function getItemsByIds(ids: number[], topicSlug?: string): FeedItem[] {

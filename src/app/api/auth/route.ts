@@ -5,10 +5,9 @@ import {
   createAdminToken,
   isAdminConfigured,
   isAdminRequest,
-  verifyAdminSecretInput,
+  verifyAdminSecret,
 } from "@/lib/auth";
 import { getClientIp, logger } from "@/lib/logger";
-import { checkRateLimit } from "@/lib/rate-limit";
 
 export async function GET(req: NextRequest) {
   return NextResponse.json({
@@ -18,9 +17,6 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const limited = checkRateLimit(req, "admin_auth", 10, 5 * 60_000);
-  if (limited) return limited;
-
   if (!isAdminConfigured()) {
     return NextResponse.json(
       { error: "서버에 ADMIN_SECRET이 설정되지 않았습니다." },
@@ -31,7 +27,14 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as { secret?: string; pin?: string };
     const candidate = String(body.secret ?? body.pin ?? "");
-    if (!verifyAdminSecretInput(candidate)) {
+    const verdict = verifyAdminSecret(req, candidate);
+    if (verdict === "blocked") {
+      return NextResponse.json(
+        { error: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." },
+        { status: 429, headers: { "Retry-After": "300" } }
+      );
+    }
+    if (verdict === "wrong") {
       logger.warn("auth.admin_failed", "관리자 로그인 실패", { ip: getClientIp(req) });
       return NextResponse.json(
         { error: "관리자 암호가 일치하지 않습니다." },

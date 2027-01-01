@@ -14,6 +14,7 @@ const LEVEL_WEIGHT: Record<LogLevel, number> = {
 const MAX_LOG_FILE_BYTES = 5 * 1024 * 1024; // 5 MB per file
 const MAX_ROTATED_FILES = 3; // total max ~15 MB on disk
 const MAX_DB_LOG_ROWS = 500;
+const SLOW_FEED_MS = 800;
 
 let writeCountSincePrune = 0;
 
@@ -115,8 +116,7 @@ export function log(
   level: LogLevel,
   event: string,
   message: string,
-  meta?: Record<string, unknown>,
-  options?: { persistDb?: boolean }
+  meta?: Record<string, unknown>
 ): void {
   const minLevel = getConfiguredLevel();
   if (LEVEL_WEIGHT[level] < LEVEL_WEIGHT[minLevel]) return;
@@ -150,9 +150,7 @@ export function log(
 
   // Always write structured JSON to file for Grafana Alloy / Loki ingestion
   appendToRotatingFile(jsonLine);
-  if (options?.persistDb !== false) {
-    persistToDbRingBuffer(timestamp, level, event, message, safeMeta);
-  }
+  persistToDbRingBuffer(timestamp, level, event, message, safeMeta);
 }
 
 export const logger = {
@@ -211,21 +209,15 @@ export async function withApiLogging(
         ip: getClientIp(req),
       });
     } else {
-      // Keep public read-only endpoints (api.feed) out of SQLite app_logs on normal 200s
-      // so high visitor traffic never triggers SQLite write contention or evicts real alerts!
-      const isPublicRead = event === "api.feed" && durationMs < 800;
-      log(
-        "info",
-        event,
-        `${method} ${req.nextUrl.pathname} -> ${status}`,
-        {
-          method,
-          path: pathWithQuery,
-          status,
-          durationMs,
-        },
-        { persistDb: !isPublicRead }
-      );
+      // Normal feed reads happen on every swipe and would bury the lines worth reading.
+      // Slow ones are still logged; LOG_LEVEL=debug shows all of them.
+      const isRoutineRead = event === "api.feed" && durationMs < SLOW_FEED_MS;
+      log(isRoutineRead ? "debug" : "info", event, `${method} ${req.nextUrl.pathname} -> ${status}`, {
+        method,
+        path: pathWithQuery,
+        status,
+        durationMs,
+      });
     }
 
     return res;

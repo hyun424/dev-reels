@@ -3,6 +3,26 @@ kind: Kustomization
 namespace: dev-reels
 resources:
   - ../../base
+  - ingress.yaml
 images:
   - name: ghcr.io/hyun424/dev-reels
+    # .github/workflows/release.yml이 배포할 때마다 커밋 번호로 바꾼다. 되돌릴 때는 이전 번호를 적는다.
     newTag: prod
+patches:
+  # 커밋 번호 태그는 내용이 바뀌지 않으므로, GHCR이 멈춰도 이미 받은 이미지로 다시 켤 수 있게 한다.
+  - target:
+      kind: Deployment
+      name: dev-reels
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  # 파일을 실수로 지워도 수집한 데이터는 남긴다.
+  - target:
+      kind: PersistentVolumeClaim
+      name: dev-reels-data
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-options: Prune=false,Delete=false

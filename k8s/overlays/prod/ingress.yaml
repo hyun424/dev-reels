@@ -1,0 +1,16 @@
+# 주소를 따로 정하지 않은 요청을 모두 받는다. 밖에서는 Tailscale HTTPS 주소로 들어온다.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dev-reels
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: dev-reels
+                port:
+                  name: http

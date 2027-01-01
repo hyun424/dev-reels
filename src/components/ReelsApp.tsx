@@ -17,7 +17,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import type { FeedItem, FeedStats, Topic } from "@/lib/types";
+import { MAX_EXCLUDE_IDS, type FeedItem, type FeedStats, type Topic } from "@/lib/types";
 import {
   createDefaultUserState,
   getLocalReminderIds,
@@ -59,6 +59,8 @@ const CS_LEVEL_LABELS: Record<CsLevelFilter, string> = {
   basic: "기초",
   practical: "실무",
 };
+
+const APPEND_RETRY_MS = 15_000;
 
 const SPEED_STEPS: readonly PlaybackSpeed[] = [1, 1.25, 1.5, 2];
 
@@ -107,6 +109,8 @@ export function ReelsApp({
 
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  // "ended": no new cards left. "failed": wait before asking again. Either one stops prefetching.
+  const [appendPause, setAppendPause] = useState<"ended" | "failed" | null>(null);
 
   // Filter dropdown, on-demand HUD, and Undo toast for Dislike
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -320,10 +324,15 @@ export function ReelsApp({
       const st = userStateRef.current;
       const targetCsLevel = opts.csLevel ?? st.csLevel;
       const targetTags = opts.preferredTags ?? st.preferredTags;
-      const excludeIds = opts.append ? itemsRef.current.map((it) => it.id) : [];
+      const excludeIds = opts.append
+        ? itemsRef.current.map((it) => it.id).slice(-MAX_EXCLUDE_IDS)
+        : [];
 
       if (opts.append) setLoadingMore(true);
-      else setRefreshing(true);
+      else {
+        setRefreshing(true);
+        setAppendPause(null);
+      }
 
       try {
         const res = await fetch("/api/feed", {
@@ -342,7 +351,10 @@ export function ReelsApp({
             preferredTags: targetTags,
           }),
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (opts.append) setAppendPause("failed");
+          return;
+        }
         const data = (await res.json()) as {
           items: FeedItem[];
           stats: FeedStats;
@@ -351,6 +363,8 @@ export function ReelsApp({
         setStats(data.stats);
         const hydrated = overlayUserState(data.items, userStateRef.current);
         if (opts.append) {
+          const shown = new Set(itemsRef.current.map((x) => x.id));
+          if (!hydrated.some((x) => !shown.has(x.id))) setAppendPause("ended");
           setItems((prev) => {
             const existing = new Set(prev.map((x) => x.id));
             const unique = hydrated.filter((x) => !existing.has(x.id));
@@ -361,6 +375,9 @@ export function ReelsApp({
           setActiveIndex(0);
           feedContainerRef.current?.scrollTo({ top: 0, behavior: "auto" });
         }
+      } catch {
+        // Offline or connection dropped: keep the cards already on screen.
+        if (opts.append) setAppendPause("failed");
       } finally {
         setLoadingMore(false);
         setRefreshing(false);
@@ -368,6 +385,12 @@ export function ReelsApp({
     },
     [activeTopic, kindFilter]
   );
+
+  useEffect(() => {
+    if (appendPause !== "failed") return;
+    const timer = setTimeout(() => setAppendPause(null), APPEND_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [appendPause]);
 
   // Stable IntersectionObserver
   useEffect(() => {
@@ -401,6 +424,7 @@ export function ReelsApp({
     if (
       activeIndex >= itemsRef.current.length - 3 &&
       !loadingMore &&
+      appendPause === null &&
       itemsRef.current.length > 0
     ) {
       prefetchTimer = setTimeout(() => {
@@ -427,7 +451,7 @@ export function ReelsApp({
       if (prefetchTimer) clearTimeout(prefetchTimer);
       if (seenTimer) clearTimeout(seenTimer);
     };
-  }, [activeIndex, itemIdsKey, loadingMore, fetchFeed, updateUserState]);
+  }, [activeIndex, itemIdsKey, loadingMore, appendPause, fetchFeed, updateUserState]);
 
   // Keyboard shortcuts for PC
   useEffect(() => {

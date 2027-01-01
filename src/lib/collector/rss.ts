@@ -8,11 +8,22 @@ import {
   estimateReadTime,
   isNoiseTitle,
   stripHtml,
+  toIsoDate,
 } from "./heuristics";
 import type { CardSlide, ItemTier, SourceRecord } from "../types";
 import { assertPublicHttpUrl } from "../url-safety";
 
 const MAX_ARTICLE_BYTES = 2 * 1024 * 1024; // 2 MB cap against oversized payloads
+const MAX_FEED_BYTES = 15 * 1024 * 1024; // full-content feeds can be several MB
+const FEED_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (compatible; DevReelsBot/1.0; +https://github.com/hyun424/dev-reels)",
+  Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
+};
+const ARTICLE_HEADERS = {
+  "User-Agent":
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "text/html,application/xhtml+xml",
+};
 
 export interface CollectedItemDraft {
   topicSlug: string;
@@ -39,11 +50,6 @@ export interface CollectedItemDraft {
 }
 
 const rssParser = new Parser({
-  timeout: 10000,
-  headers: {
-    "User-Agent": "Mozilla/5.0 (compatible; DevReelsBot/1.0; +https://github.com/dev-reels)",
-    Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
-  },
   customFields: {
     item: [
       ["content:encoded", "contentEncoded"],
@@ -52,63 +58,66 @@ const rssParser = new Parser({
   },
 });
 
-async function safeFetchPublicHtml(initialUrl: string): Promise<string | null> {
+/**
+ * Fetches a public URL. Redirects are followed by hand so every hop is checked against
+ * private, loopback and Tailscale addresses before it is requested.
+ */
+async function fetchPublic(
+  initialUrl: string,
+  options: { headers: Record<string, string>; timeoutMs: number; maxBytes: number }
+): Promise<{ contentType: string; body: Uint8Array }> {
   let currentUrl = initialUrl;
 
-  // Manually follow up to 3 redirects, re-validating every hop against SSRF (private/loopback/Tailscale IPs)
-  for (let hop = 0; hop < 4; hop++) {
+  for (let hop = 0; hop <= 5; hop++) {
     await assertPublicHttpUrl(currentUrl);
     const res = await fetch(currentUrl, {
       redirect: "manual",
-      signal: AbortSignal.timeout(7000),
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml",
-      },
+      signal: AbortSignal.timeout(options.timeoutMs),
+      headers: options.headers,
     });
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
-      if (!location) return null;
+      await res.body?.cancel();
+      if (!location) throw new Error(`Status code ${res.status}`);
       currentUrl = new URL(location, currentUrl).toString();
       continue;
     }
+    if (!res.ok || !res.body) {
+      await res.body?.cancel();
+      throw new Error(`Status code ${res.status}`);
+    }
 
-    if (!res.ok) return null;
-    const contentType = res.headers.get("content-type") || "";
-    if (!contentType.includes("text/html")) return null;
-
-    const declaredLen = Number(res.headers.get("content-length") || "0");
-    if (declaredLen > MAX_ARTICLE_BYTES) return null;
-
-    if (!res.body) return null;
-    const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
+    const reader = res.body.getReader();
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > MAX_ARTICLE_BYTES) {
-          await reader.cancel();
-          return null;
-        }
-        chunks.push(value);
+      total += value.byteLength;
+      if (total > options.maxBytes) {
+        await reader.cancel();
+        throw new Error("응답이 너무 큽니다.");
       }
+      chunks.push(value);
     }
-
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+    return { contentType: res.headers.get("content-type") || "", body: Buffer.concat(chunks) };
   }
+  throw new Error("리다이렉트가 너무 많습니다.");
+}
 
-  return null;
+async function fetchFeedXml(url: string): Promise<string> {
+  const { contentType, body } = await fetchPublic(url, {
+    headers: FEED_HEADERS,
+    timeoutMs: 10_000,
+    maxBytes: MAX_FEED_BYTES,
+  });
+  const prolog = new TextDecoder("latin1").decode(body.subarray(0, 200));
+  const charset =
+    contentType.match(/charset=["']?([\w-]+)/i)?.[1] ||
+    prolog.match(/encoding=["']([\w-]+)["']/i)?.[1] ||
+    "utf-8";
+  return new TextDecoder(charset).decode(body);
 }
 
 export async function extractReadableArticle(url: string): Promise<{
@@ -118,8 +127,13 @@ export async function extractReadableArticle(url: string): Promise<{
   imageUrl: string | null;
 } | null> {
   try {
-    const html = await safeFetchPublicHtml(url);
-    if (!html) return null;
+    const page = await fetchPublic(url, {
+      headers: ARTICLE_HEADERS,
+      timeoutMs: 7000,
+      maxBytes: MAX_ARTICLE_BYTES,
+    });
+    if (!page.contentType.includes("text/html")) return null;
+    const html = new TextDecoder("utf-8").decode(page.body);
     const { document } = parseHTML(html);
 
     const ogImage =
@@ -156,7 +170,7 @@ export async function collectRssBlogSource(
   existingExternalIds: Set<string>,
   maxItems = 15
 ): Promise<CollectedItemDraft[]> {
-  const feed = await rssParser.parseURL(source.url);
+  const feed = await rssParser.parseString(await fetchFeedXml(source.url));
   const items = (feed.items || []).slice(0, maxItems);
   const drafts: CollectedItemDraft[] = [];
 
@@ -200,8 +214,7 @@ export async function collectRssBlogSource(
       }
     }
 
-    const publishedAt = entry.isoDate || entry.pubDate || null;
-    const normalizedPub = publishedAt ? new Date(publishedAt).toISOString() : null;
+    const normalizedPub = toIsoDate(entry.isoDate || entry.pubDate);
     const { tags, relevanceScore } = classifyTagsAndScore(
       title,
       fullText,
